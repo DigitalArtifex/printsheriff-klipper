@@ -1,0 +1,11 @@
+[host artifex]
+update_interval=10
+host=192.168.12.213
+webcam=/webcam/?action=snapshot
+on_failure=alert
+
+[host powerspec]
+update_interval=10
+host=192.168.12.214
+webcam=/webcam/?action=snapshot
+on_failure=alert
