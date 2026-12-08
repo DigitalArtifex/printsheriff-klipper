@@ -1,0 +1,20 @@
+# PrintSheriff for Klipper v0.5.1
+
+On the detector device, extract the archive into your home directory:
+
+    cd ~/printsheriff-klipper
+    bash install.sh
+
+The installer uses python3, creates a virtual environment, installs the inference dependencies, and starts the PrintSheriff systemd service. On Debian-based hosts it can install missing Python venv support with apt. Initial setup requires internet access for packages and model weights. A fresh install creates printsheriff.ini from the Artifex and PowerSpec example. An existing INI takes precedence. Keep the extracted folder in place.
+
+    nano printsheriff.ini
+    sudo systemctl restart printsheriff-klipper
+    journalctl -u printsheriff-klipper -f
+
+On a printer that needs the console alert macro, run bash install-printer.sh in the extracted folder, include printsheriff.cfg in printer.cfg and RESTART Klipper while idle. Existing receivers can continue using their installed macro. If upgrading from the older sidebar version, remove-menu.sh is available for manual cleanup on the printer.
+
+For each [host NAME], set ip to the printer IP and port to its directly accessible Moonraker HTTP port (default 7125). A webcam path is fetched over HTTP from that IP on port 80. An absolute HTTP(S) webcam URL can point to any camera and port. Set api_key per printer if required. When upgrading named hosts from v0.4.0, replace host with ip and replace any moonraker URL with its direct port before restarting. Legacy single-printer [printsheriff] configuration is still supported. A 5 ms scheduler checks deadlines while one FIFO worker handles complete updates. Each printer can have only one pending or active job; its next deadline is measured from completion even after a failed attempt. Each section accepts enabled, threshold (0–1), update_interval (seconds), and on_failure (alert or stop). Save and restart the detector service to apply changes.
+
+A confirmed detection defaults to a console alert. Setting on_failure=stop cancels that printer's active print via Moonraker. The worker checks the print identity and state again after scoring. The printer must support Moonraker print cancellation. Per-host snapshots never receive the Moonraker API key. The sample interval is the delay after each poll. Named hosts publish state transitions and scored samples to their own Moonraker database. Read GET /server/database/item?namespace=printsheriff&key=status on the printer. timestamp is Unix time of the last published observation; an offline detector cannot refresh it. Scores use the probability field (0–1). Log output identifies the host section.
+
+Upstream PrintSheriff source and AGPL-3.0 license are in upstream/.

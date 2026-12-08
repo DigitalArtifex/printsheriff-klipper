@@ -1,0 +1,7 @@
+[printsheriff]
+enabled = true
+moonraker = http://127.0.0.1:7125
+snapshot = http://127.0.0.1/webcam/?action=snapshot
+interval = 10
+threshold = 0.8
+api_key =

@@ -1,13 +1,15 @@
 """PrintSheriff Moonraker adapter. Licensed under AGPL-3.0."""
 import argparse
 import configparser
+import ipaddress
 import json
+import queue
 import logging
 import math
 import threading
 import time
 from pathlib import Path
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
 from upstream.detection import DetectionState
@@ -106,15 +108,24 @@ def hosts(settings):
         src = settings[section]
         config = dict(src)
         if named:
-            address = src["host"].strip()
-            origin = address if "://" in address else "http://" + address
-            parts = urlsplit(origin)
-            if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.path.strip("/") or parts.query or parts.fragment:
-                raise ValueError(f"[{section}] host must be a hostname, IP, or HTTP(S) origin")
-            config["moonraker"] = src.get("moonraker", origin).rstrip("/")
-            config["snapshot"] = urljoin(origin + "/", src["webcam"])
-            if urlsplit(config["snapshot"]).scheme not in ("http", "https"):
-                raise ValueError(f"[{section}] webcam must be an HTTP(S) URL or path")
+            if "host" in src or "moonraker" in src or "ip" not in src:
+                raise ValueError(f"[{section}] use ip=PRINTER_IP and port=7125 for direct Moonraker access")
+            address = ipaddress.ip_address(src["ip"])
+            network_host = f"[{address}]" if address.version == 6 else str(address)
+            port = src.getint("port", fallback=7125)
+            if not 1 <= port <= 65535:
+                raise ValueError(f"[{section}] port must be between 1 and 65535")
+            config["moonraker"] = f"http://{network_host}:{port}"
+            webcam = src["webcam"].strip()
+            if not webcam:
+                raise ValueError(f"[{section}] webcam is empty")
+            parts = urlsplit(webcam)
+            if parts.scheme:
+                if parts.scheme not in ("http", "https") or not parts.hostname:
+                    raise ValueError(f"[{section}] expected an HTTP(S) snapshot URL")
+                config["snapshot"] = webcam
+            else:
+                config["snapshot"] = f"http://{network_host}/" + webcam.lstrip("/")
             config["named"] = True
         interval = float(src.get("update_interval", src.get("interval", 10)))
         if not math.isfinite(interval) or interval < 1:
@@ -129,14 +140,48 @@ def hosts(settings):
     return configs
 
 
-def poll(monitor, interval):
-    while True:
+class UpdateQueue:
+    def __init__(self, monitors):
+        self.monitors = monitors
+        self.jobs = queue.Queue()
+        self.completed = queue.SimpleQueue()
+        # A name is absent while its job is queued or running.
+        self.due = dict.fromkeys(monitors, 0.0)
+
+    def tick(self, now):
+        while True:
+            try:
+                name, finished = self.completed.get_nowait()
+            except queue.Empty:
+                break
+            self.due[name] = finished + self.monitors[name][1]
+        for name, deadline in list(self.due.items()):
+            if deadline <= now:
+                del self.due[name]
+                self.jobs.put(name)
+
+    def process_one(self):
+        name = self.jobs.get()
+        monitor, _ = self.monitors[name]
+        threading.current_thread().name = name
         try:
             monitor.sample()
         except Exception:
             logging.exception("Sampling or delivery failed")
             monitor.reset()
-        time.sleep(interval)
+        finally:
+            self.completed.put((name, time.monotonic()))
+            self.jobs.task_done()
+
+    def work(self):
+        while True:
+            self.process_one()
+
+    def run(self):
+        threading.Thread(target=self.work, daemon=True).start()
+        while True:
+            self.tick(time.monotonic())
+            time.sleep(0.005)
 
 
 def main():
@@ -163,18 +208,16 @@ def main():
         pixels = preprocess_rgb_bytes(frame, runner.input_height, runner.input_width, 1.0)
         return runner.predict(pixels)
 
-    workers = []
+    monitors = {}
     for name, config, interval, _ in selected:
         monitor = Monitor(config, predict)
         if args.check:
             print(name, monitor.job()["state"], "snapshot failure probability: %.1f%%" %
                   (100 * predict(fetch(monitor.snapshot))))
         else:
-            workers.append(threading.Thread(target=poll, args=(monitor, interval), name=name))
-    for worker in workers:
-        worker.start()
-    for worker in workers:
-        worker.join()
+            monitors[name] = (monitor, interval)
+    if monitors:
+        UpdateQueue(monitors).run()
 
 
 if __name__ == "__main__":

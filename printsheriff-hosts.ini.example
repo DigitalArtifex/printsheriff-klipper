@@ -1,11 +1,13 @@
 [host artifex]
 update_interval=10
-host=192.168.12.213
+ip=192.168.12.213
+port=7125
 webcam=/webcam/?action=snapshot
 on_failure=alert
 
 [host powerspec]
 update_interval=10
-host=192.168.12.214
+ip=192.168.12.214
+port=7125
 webcam=/webcam/?action=snapshot
 on_failure=alert
