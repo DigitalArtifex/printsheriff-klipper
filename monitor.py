@@ -1,6 +1,9 @@
 """PrintSheriff Moonraker adapter. Licensed under AGPL-3.0."""
 import argparse
 import configparser
+import fcntl
+import shutil
+import subprocess
 import ipaddress
 import json
 import queue
@@ -33,6 +36,28 @@ def fetch(url, headers=None, payload=None):
     if len(content) > 8 * 1024 * 1024:
         raise ValueError("Response exceeds 8 MiB. Check the snapshot URL.")
     return content
+
+
+def capture(source):
+    if not source.startswith("rpicam:"):
+        return fetch(source)
+    index = int(source.split(":", 1)[1])
+    tool = shutil.which("rpicam-still") or shutil.which("libcamera-still")
+    if not tool:
+        raise RuntimeError("Install rpicam-apps on the detector Pi")
+    # The status dashboard and inference service can run as separate processes.
+    directory = Path.home() / ".cache" / "printsheriff-klipper"
+    directory.mkdir(parents=True, exist_ok=True)
+    with (directory / f"camera-{index}.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        result = subprocess.run(
+            [tool, "--camera", str(index), "--nopreview", "--timeout", "700",
+             "--width", "640", "--height", "480", "--encoding", "jpg", "--output", "-"],
+            capture_output=True, timeout=10)
+    if result.returncode or not result.stdout:
+        detail = result.stderr.decode(errors="replace").strip().splitlines()
+        raise RuntimeError(f"Pi camera {index}: " + (detail[-1] if detail else "no frame"))
+    return result.stdout
 
 
 class Monitor:
@@ -78,7 +103,7 @@ class Monitor:
         marker = (job["filename"], job["total_duration"])
         if self.previous is None or marker[0] != self.previous[0] or marker[1] < self.previous[1]:
             self.window.reset()
-        score = float(self.predict(fetch(self.snapshot)))
+        score = float(self.predict(capture(self.snapshot)))
         if not 0 <= score <= 1:
             raise ValueError("Invalid probability from detector")
         latest = self.job()
@@ -107,25 +132,34 @@ def hosts(settings):
     for section in named or ["printsheriff"]:
         src = settings[section]
         config = dict(src)
+        pi_camera = src.get("rpi_camera")
+        if pi_camera is not None:
+            if not pi_camera.isascii() or not pi_camera.isdigit():
+                raise ValueError(f"[{section}] rpi_camera must be a camera index, starting at 0")
+            if src.get("webcam" if named else "snapshot", "").strip():
+                raise ValueError(f"[{section}] choose one snapshot source")
+            config["snapshot"] = f"rpicam:{int(pi_camera)}"
+            config.setdefault("moonraker", "http://127.0.0.1:7125")
         if named:
-            if "host" in src or "moonraker" in src or "ip" not in src:
+            if "host" in src or "moonraker" in src or ("ip" not in src and pi_camera is None):
                 raise ValueError(f"[{section}] use ip=PRINTER_IP and port=7125 for direct Moonraker access")
-            address = ipaddress.ip_address(src["ip"])
+            address = ipaddress.ip_address(src.get("ip", "127.0.0.1"))
             network_host = f"[{address}]" if address.version == 6 else str(address)
             port = src.getint("port", fallback=7125)
             if not 1 <= port <= 65535:
                 raise ValueError(f"[{section}] port must be between 1 and 65535")
             config["moonraker"] = f"http://{network_host}:{port}"
-            webcam = src["webcam"].strip()
-            if not webcam:
-                raise ValueError(f"[{section}] webcam is empty")
-            parts = urlsplit(webcam)
-            if parts.scheme:
-                if parts.scheme not in ("http", "https") or not parts.hostname:
-                    raise ValueError(f"[{section}] expected an HTTP(S) snapshot URL")
-                config["snapshot"] = webcam
-            else:
-                config["snapshot"] = f"http://{network_host}/" + webcam.lstrip("/")
+            if pi_camera is None:
+                webcam = src["webcam"].strip()
+                if not webcam:
+                    raise ValueError(f"[{section}] webcam is empty")
+                parts = urlsplit(webcam)
+                if parts.scheme:
+                    if parts.scheme not in ("http", "https") or not parts.hostname:
+                        raise ValueError(f"[{section}] expected an HTTP(S) snapshot URL")
+                    config["snapshot"] = webcam
+                else:
+                    config["snapshot"] = f"http://{network_host}/" + webcam.lstrip("/")
             config["named"] = True
         interval = float(src.get("update_interval", src.get("interval", 10)))
         if not math.isfinite(interval) or interval < 1:
@@ -213,7 +247,7 @@ def main():
         monitor = Monitor(config, predict)
         if args.check:
             print(name, monitor.job()["state"], "snapshot failure probability: %.1f%%" %
-                  (100 * predict(fetch(monitor.snapshot))))
+                  (100 * predict(capture(monitor.snapshot))))
         else:
             monitors[name] = (monitor, interval)
     if monitors:

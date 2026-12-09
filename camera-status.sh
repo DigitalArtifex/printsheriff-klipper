@@ -18,10 +18,12 @@ from urllib.parse import urlsplit
 from PIL import Image, UnidentifiedImageError
 
 sys.path.insert(0, os.getcwd())
-from monitor import fetch, hosts
+from monitor import capture, fetch, hosts
 
 
 def reason(exc):
+    if isinstance(exc, RuntimeError):
+        return str(exc)
     if isinstance(exc, HTTPError):
         return f"HTTP {exc.code}"
     if isinstance(exc, URLError):
@@ -34,9 +36,9 @@ def reason(exc):
 def snapshot(url):
     start = time.monotonic()
     try:
-        if urlsplit(url).scheme not in ("http", "https"):
+        if urlsplit(url).scheme not in ("http", "https", "rpicam"):
             return "UNAVAILABLE", "Unsupported snapshot protocol"
-        with Image.open(io.BytesIO(fetch(url))) as frame:
+        with Image.open(io.BytesIO(capture(url))) as frame:
             frame.load()
             ms = round((time.monotonic() - start) * 1000)
             return "ACTIVE", f"{frame.width} × {frame.height}   {ms} ms"
@@ -79,7 +81,9 @@ def inspect(config):
         warning = "Discovery unavailable · " + reason(exc)
     selected = config["snapshot"]
     if not any(url == selected and enabled for _, url, enabled in rows):
-        rows.append(("Configured webcam", selected, True))
+        label = ("Raspberry Pi camera " + selected.split(":")[1]
+                 if selected.startswith("rpicam:") else "Configured webcam")
+        rows.append((label, selected, True))
     cache, result = {}, []
     for label, url, enabled in rows:
         if not enabled:

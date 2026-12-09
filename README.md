@@ -1,4 +1,4 @@
-# PrintSheriff for Klipper v0.5.1
+# PrintSheriff for Klipper v0.6.0
 
 On the detector device, extract the archive into your home directory:
 
@@ -18,3 +18,5 @@ For each [host NAME], set ip to the printer IP and port to its directly accessib
 A confirmed detection defaults to a console alert. Setting on_failure=stop cancels that printer's active print via Moonraker. The worker checks the print identity and state again after scoring. The printer must support Moonraker print cancellation. Per-host snapshots never receive the Moonraker API key. The sample interval is the delay after each poll. Named hosts publish state transitions and scored samples to their own Moonraker database. Read GET /server/database/item?namespace=printsheriff&key=status on the printer. timestamp is Unix time of the last published observation; an offline detector cannot refresh it. Scores use the probability field (0–1). Log output identifies the host section.
 
 Upstream PrintSheriff source and AGPL-3.0 license are in upstream/.
+
+For a Raspberry Pi camera connected to the detector by CSI ribbon, replace webcam with rpi_camera=0 in that host section. Use rpicam-still --list-cameras on the detector to find indexes. Install rpicam-apps on Raspberry Pi OS if needed. Set ip to the Moonraker printer, or omit it for Moonraker running on the detector itself. For the legacy [printsheriff] section, replace snapshot with rpi_camera=0. Physical camera access must be available to the service user. Stop other applications that hold that CSI camera open. Use the existing HTTP snapshot option when the camera is attached to a different device.
