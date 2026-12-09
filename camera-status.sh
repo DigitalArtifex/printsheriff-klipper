@@ -44,6 +44,24 @@ def snapshot(url):
         return "UNAVAILABLE", reason(exc)
 
 
+def detector_stats(base, headers):
+    try:
+        reply = fetch(base + "/server/database/item?namespace=printsheriff&key=status", headers)
+        status = json.loads(reply)["result"]["value"]
+        state = status.get("state")
+        if state not in ("monitoring", "failure"):
+            return "No score · " + str(state or "waiting"), None
+        score, hits, count = status["probability"], status["flagged"], status["samples"]
+        if not (0 <= score <= 1 and 1 <= count <= 5 and 0 <= hits <= count):
+            raise ValueError("invalid detector sample")
+        return (f"Failure {score:.1%}   High {hits/count:.0%} ({hits}/{count})",
+                float(status["timestamp"]))
+    except HTTPError as exc:
+        return ("Awaiting detector score" if exc.code == 404 else reason(exc)), None
+    except Exception as exc:
+        return "Score unavailable · " + reason(exc), None
+
+
 def inspect(config):
     base = config["moonraker"].rstrip("/")
     address = urlsplit(base).hostname
@@ -73,7 +91,7 @@ def inspect(config):
                 cache[url] = snapshot(url)
             state, detail = cache[url]
         result.append((label, state, detail, enabled and url == selected))
-    return result, warning
+    return result, warning, detector_stats(base, headers)
 
 
 def scan(configured, events, wake):
@@ -82,10 +100,10 @@ def scan(configured, events, wake):
         for name, config, _, _ in configured:
             events.put(("scanning", name))
             try:
-                rows, warning = inspect(config)
+                rows, warning, stats = inspect(config)
             except Exception as exc:
-                rows, warning = [], reason(exc)
-            events.put(("result", (name, rows, warning, time.strftime("%H:%M:%S"))))
+                rows, warning, stats = [], reason(exc), ("Score unavailable", None)
+            events.put(("result", (name, rows, warning, time.strftime("%H:%M:%S"), stats)))
         events.put(("idle", None))
         wake.wait(10)
 
@@ -122,8 +140,8 @@ def dashboard(screen, configured):
             except queue.Empty:
                 break
             if kind == "result":
-                name, rows, warning, checked = value
-                records[name] = rows, warning, checked
+                name, rows, warning, checked, stats = value
+                records[name] = rows, warning, checked, stats
             else:
                 scanning = value or ""
         screen.erase()
@@ -141,8 +159,8 @@ def dashboard(screen, configured):
         def rule(y):
             draw(y, 1, "─" * max(0, width-3), dim)
         entries = []
-        for name, config, _, enabled in configured:
-            rows, warning, checked = records.get(name, ([], "", "pending"))
+        for name, config, interval, enabled in configured:
+            rows, warning, checked, stats = records.get(name, ([], "", "pending", ("Awaiting score", None)))
             entries.append(((name,), ("▸ " if name in folded else "▾ ") + name.removeprefix("host "),
                             "" if enabled else "MONITOR OFF", accent | bold,
                             f"{urlsplit(config['moonraker']).hostname}   ·   {warning or 'Last check ' + checked}"))
@@ -151,12 +169,21 @@ def dashboard(screen, configured):
                     style = {"ACTIVE": good, "UNAVAILABLE": bad, "NO SNAPSHOT": warn}.get(state, dim)
                     entries.append(((name, label, index), "   " + label + (" ★" if detector else ""),
                                     state, style, f"{detail}   ·   Checked {checked}"))
+                    if detector:
+                        metrics, stamp = stats if enabled else ("Detection disabled", None)
+                        if stamp is not None:
+                            age = max(0, int(time.time() - stamp))
+                            freshness = ("STALE · " if age > max(30, interval * 3) else "") + f"{age}s ago"
+                        else:
+                            freshness = ""
+                        entries.append(((name, label, index, "score"), "     " + metrics,
+                                        freshness, dim, metrics + "   " + freshness))
         if focus is not None:
             selection = next((i for i, entry in enumerate(entries) if entry[0] == focus), selection)
         selection = min(selection, len(entries)-1)
         visible = max(1, height - 8)
         offset = max(0, min(max(offset, selection-visible+1), selection, len(entries)-visible))
-        states = [row[1] for rows, _, _ in records.values() for row in rows]
+        states = [row[1] for rows, _, _, _ in records.values() for row in rows]
         draw(0, 1, "PrintSheriff", accent | bold)
         draw(0, 15, "Camera status", bold)
         draw(1, 1, f"{len(configured)} hosts   {states.count('ACTIVE')}/{len(states)} active"
@@ -166,6 +193,9 @@ def dashboard(screen, configured):
         for i, (_, label, state, style, detail) in enumerate(entries[offset:offset+visible], offset):
             y = 3+i-offset
             highlight = curses.A_REVERSE if i == selection else 0
+            if len(entries[i][0]) == 4:
+                draw(y, 1, label + ("   " + state if state else ""), highlight | accent)
+                continue
             draw(y, 1, label.ljust(state_col-2), highlight | (bold if not label.startswith("   ") else 0), state_col-2)
             draw(y, state_col, state, style)
             if width >= 82:
