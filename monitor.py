@@ -1,6 +1,7 @@
 """PrintSheriff Moonraker adapter. Licensed under AGPL-3.0."""
 import argparse
 import configparser
+import re
 import fcntl
 import shutil
 import subprocess
@@ -15,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener, urlopen
 
+from media import file_image, http_image
 from upstream.detection import DetectionState
 from upstream.model_sync import ModelSync
 from upstream.server_client import InferenceServerClient
@@ -32,6 +34,8 @@ def fetch(url, headers=None, payload=None):
         request.add_header("Content-Type", "application/json")
     opener = build_opener(NoRedirect()).open if headers or payload is not None else urlopen
     with opener(request, timeout=8) as response:
+        if headers is None and payload is None:
+            return http_image(response)
         content = response.read(8 * 1024 * 1024 + 1)
     if len(content) > 8 * 1024 * 1024:
         raise ValueError("Response exceeds 8 MiB. Check the snapshot URL.")
@@ -39,6 +43,8 @@ def fetch(url, headers=None, payload=None):
 
 
 def capture(source):
+    if urlsplit(source).scheme == "file":
+        return file_image(source)
     if not source.startswith("rpicam:"):
         return fetch(source)
     index = int(source.split(":", 1)[1])
@@ -132,35 +138,43 @@ def hosts(settings):
     for section in named or ["printsheriff"]:
         src = settings[section]
         config = dict(src)
-        pi_camera = src.get("rpi_camera")
-        if pi_camera is not None:
-            if not pi_camera.isascii() or not pi_camera.isdigit():
-                raise ValueError(f"[{section}] rpi_camera must be a camera index, starting at 0")
-            if src.get("webcam" if named else "snapshot", "").strip():
-                raise ValueError(f"[{section}] choose one snapshot source")
-            config["snapshot"] = f"rpicam:{int(pi_camera)}"
-            config.setdefault("moonraker", "http://127.0.0.1:7125")
+        webcam = src.get("webcam", "").strip()
+        legacy = src.get("rpi_camera")
+        snapshot = src.get("snapshot", "").strip()
+        if sum(bool(x) for x in (webcam, legacy, snapshot)) != 1:
+            raise ValueError(f"[{section}] configure one webcam source")
+        if legacy is not None:
+            if not re.fullmatch(r"[0-9]+", legacy):
+                raise ValueError(f"[{section}] invalid rpi_camera index")
+            webcam = "rpi" + legacy
+        source = webcam or snapshot
+        pi = re.fullmatch(r"rpi([0-9]+)", source)
+        parts = urlsplit(source)
         if named:
-            if "host" in src or "moonraker" in src or ("ip" not in src and pi_camera is None):
-                raise ValueError(f"[{section}] use ip=PRINTER_IP and port=7125 for direct Moonraker access")
+            if "host" in src or "moonraker" in src:
+                raise ValueError(f"[{section}] use ip and port for Moonraker")
+            if "ip" not in src and not pi and parts.scheme != "file":
+                raise ValueError(f"[{section}] missing printer ip")
             address = ipaddress.ip_address(src.get("ip", "127.0.0.1"))
             network_host = f"[{address}]" if address.version == 6 else str(address)
             port = src.getint("port", fallback=7125)
             if not 1 <= port <= 65535:
-                raise ValueError(f"[{section}] port must be between 1 and 65535")
+                raise ValueError(f"[{section}] invalid Moonraker port")
             config["moonraker"] = f"http://{network_host}:{port}"
-            if pi_camera is None:
-                webcam = src["webcam"].strip()
-                if not webcam:
-                    raise ValueError(f"[{section}] webcam is empty")
-                parts = urlsplit(webcam)
-                if parts.scheme:
-                    if parts.scheme not in ("http", "https") or not parts.hostname:
-                        raise ValueError(f"[{section}] expected an HTTP(S) snapshot URL")
-                    config["snapshot"] = webcam
-                else:
-                    config["snapshot"] = f"http://{network_host}/" + webcam.lstrip("/")
             config["named"] = True
+        else:
+            config.setdefault("moonraker", "http://127.0.0.1:7125")
+            network_host = urlsplit(config["moonraker"]).hostname
+            if ":" in network_host:
+                network_host = f"[{network_host}]"
+        if pi:
+            config["snapshot"] = "rpicam:" + str(int(pi.group(1)))
+        elif not parts.scheme:
+            config["snapshot"] = f"http://{network_host}/" + source.lstrip("/")
+        elif parts.scheme == "file" or (parts.scheme in ("http", "https") and parts.hostname):
+            config["snapshot"] = source
+        else:
+            raise ValueError(f"[{section}] unsupported webcam source")
         interval = float(src.get("update_interval", src.get("interval", 10)))
         if not math.isfinite(interval) or interval < 1:
             raise ValueError(f"[{section}] interval must be at least one second")

@@ -36,7 +36,7 @@ def reason(exc):
 def snapshot(url):
     start = time.monotonic()
     try:
-        if urlsplit(url).scheme not in ("http", "https", "rpicam"):
+        if urlsplit(url).scheme not in ("http", "https", "rpicam", "file"):
             return "UNAVAILABLE", "Unsupported snapshot protocol"
         with Image.open(io.BytesIO(capture(url))) as frame:
             frame.load()
@@ -76,6 +76,8 @@ def inspect(config):
             url = (cam.get("snapshot_url") or "").strip()
             if url and not urlsplit(url).scheme:
                 url = origin + "/" + url.lstrip("/")
+            if url and urlsplit(url).scheme not in ("http", "https"):
+                url = ""
             rows.append((cam["name"], url, cam.get("enabled", True)))
     except Exception as exc:
         warning = "Discovery unavailable · " + reason(exc)
@@ -83,6 +85,8 @@ def inspect(config):
     if not any(url == selected and enabled for _, url, enabled in rows):
         label = ("Raspberry Pi camera " + selected.split(":")[1]
                  if selected.startswith("rpicam:") else "Configured webcam")
+        if selected.startswith("file:"):
+            label = "File · " + selected.rsplit("/", 1)[-1]
         rows.append((label, selected, True))
     cache, result = {}, []
     for label, url, enabled in rows:

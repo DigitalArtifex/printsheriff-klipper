@@ -1,4 +1,4 @@
-# PrintSheriff for Klipper v0.6.0
+# PrintSheriff for Klipper v0.7.0
 
 On the detector device, extract the archive into your home directory:
 
@@ -19,4 +19,6 @@ A confirmed detection defaults to a console alert. Setting on_failure=stop cance
 
 Upstream PrintSheriff source and AGPL-3.0 license are in upstream/.
 
-For a Raspberry Pi camera connected to the detector by CSI ribbon, replace webcam with rpi_camera=0 in that host section. Use rpicam-still --list-cameras on the detector to find indexes. Install rpicam-apps on Raspberry Pi OS if needed. Set ip to the Moonraker printer, or omit it for Moonraker running on the detector itself. For the legacy [printsheriff] section, replace snapshot with rpi_camera=0. Physical camera access must be available to the service user. Stop other applications that hold that CSI camera open. Use the existing HTTP snapshot option when the camera is attached to a different device.
+For a Raspberry Pi camera connected to the detector by CSI ribbon, set webcam=rpi0 in that host section. Use rpicam-still --list-cameras on the detector to find indexes. Install rpicam-apps on Raspberry Pi OS if needed. Set ip to the Moonraker printer, or omit it for Moonraker running on the detector itself. For the legacy [printsheriff] section, replace snapshot with webcam=rpi0. Physical camera access must be available to the service user. Stop other applications that hold that CSI camera open. Use the existing HTTP snapshot option when the camera is attached to a different device.
+
+webcam is the source selector. Examples: rpi0, rpi1, /webcam/?action=snapshot, http://camera.local:8080/?action=stream, file:///home/digital/test.mp4, and file:///home/digital/latest.jpg. Existing rpi_camera and legacy snapshot entries remain supported. Use only one source per section. Multipart MJPEG yields one JPEG per poll. Video files play according to elapsed time from first capture and loop. The TUI is a separate reader with its own video clock. Install ffmpeg on the detector for local videos. A file URI refers to a regular file on the detector. For recorded footage, keep on_failure=alert during playback tests.
