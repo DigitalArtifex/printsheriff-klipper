@@ -2,6 +2,11 @@
 set -eu
 cd "$(dirname "$0")"
 app=$(pwd -P)
+# Printer-side installation is independent of the detector environment.
+if [[ ${1:-} == --client ]]; then
+    shift
+    exec python3 "$app/install-client.py" "$@"
+fi
 # Compatibility with the previously documented commands.
 if [[ ${1:-} == --printer ]]; then
     shift
