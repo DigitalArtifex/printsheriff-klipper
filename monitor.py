@@ -123,7 +123,8 @@ class Monitor:
         if triggered:
             logging.warning("Possible print failure")
             if self.action == "stop":
-                fetch(self.base + "/printer/print/cancel", self.headers, {})
+                fetch(self.base + "/printer/gcode/script", self.headers,
+                      {"script": "PRINT_SHERIFF_CANCEL SCORE=%.1f" % (100 * score)})
             else:
                 fetch(self.base + "/printer/gcode/script", self.headers,
                       {"script": "PRINT_SHERIFF_ALERT SCORE=%.1f" % (100 * score)})
